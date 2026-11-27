@@ -1,16 +1,38 @@
 {
-  "name": "তথ্য দিগন্ত Studio (GitHub)",
+  "id": "./",
+  "name": "তথ্য দিগন্ত Studio",
   "short_name": "TD Studio",
+  "description": "তথ্য দিগন্ত মডার্ন ডকুমেন্টারি ক্লাউড রেন্ডারার",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#070b14",
-  "theme_color": "#f83637",
+  "orientation": "portrait",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
   "icons": [
     {
-      "src": "https://cdn-icons-png.flaticon.com/512/1179/1179120.png",
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "নতুন রেন্ডার",
+      "short_name": "রেন্ডার",
+      "url": "./#render"
+    },
+    {
+      "name": "ভিডিও লাইব্রেরি",
+      "short_name": "লাইব্রেরি",
+      "url": "./#history"
     }
   ]
 }
