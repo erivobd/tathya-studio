@@ -2,7 +2,6 @@ name: Deploy Studio Web App
 on:
   push:
     branches: ["main"]
-    paths: ["docs/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,9 +15,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare Web App Files
+        run: |
+          mkdir -p _site
+          IDX=$(find . -name "index.html" -not -path "./.git/*" | head -n 1)
+          echo "Found index.html at: $IDX"
+          cp -r "$(dirname "$IDX")/." _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v4
