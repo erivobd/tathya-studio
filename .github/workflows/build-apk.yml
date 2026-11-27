@@ -28,6 +28,17 @@ jobs:
           node -e '
             const fs = require("fs");
             const crypto = require("crypto");
+
+            // Fix Kotlin stdlib duplicate class conflict
+            const gradlePath = "apk_work/android-app/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            gradle = gradle.replace(
+              "dependencies {",
+              "dependencies {\n    implementation(platform(\"org.jetbrains.kotlin:kotlin-bom:1.8.22\"))"
+            );
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+
+            // Inject encrypted token vault
             const path = "apk_work/android-app/app/src/main/assets/www/index.html";
             let html = fs.readFileSync(path, "utf8");
             const token = (process.env.STUDIO_TOKEN || "").trim();
