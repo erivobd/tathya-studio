@@ -35,6 +35,76 @@
       padding: 20px 14px 48px;
     }
     .app { width: 100%; max-width: 500px; }
+
+    /* PIN Lock Screen */
+    .lock-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 999;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(248, 54, 55, 0.2), transparent 45%),
+        radial-gradient(circle at 80% 80%, rgba(253, 212, 13, 0.14), transparent 45%),
+        #070b14;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lock-overlay.show { display: flex; }
+    .lock-card {
+      width: 100%;
+      max-width: 380px;
+      background: rgba(16, 24, 42, 0.94);
+      border: 1px solid rgba(253, 212, 13, 0.32);
+      border-radius: 22px;
+      padding: 28px 22px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    .lock-icon {
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 14px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, #f83637, #dc2626);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 30px;
+      box-shadow: 0 10px 26px rgba(248, 54, 55, 0.35);
+    }
+    .lock-card h2 { margin: 0 0 6px; font-size: 20px; font-weight: 800; }
+    .lock-card p { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
+    .lock-input {
+      width: 100%;
+      padding: 13px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 16px;
+      text-align: center;
+      letter-spacing: 3px;
+      outline: none;
+    }
+    .lock-input:focus { border-color: var(--brand-gold); }
+    .remember-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .lock-err {
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: #fca5a5;
+      min-height: 18px;
+    }
+
     .topbar {
       display: flex;
       align-items: center;
@@ -56,15 +126,27 @@
     }
     .brand h1 { margin: 0; font-size: 17px; font-weight: 800; }
     .brand span { font-size: 11.5px; color: var(--muted); display: block; margin-top: 2px; }
+    .top-btns { display: flex; gap: 6px; }
     .cfg-btn {
       font-size: 12px;
-      padding: 7px 12px;
+      padding: 7px 11px;
       border-radius: 999px;
       background: rgba(253, 212, 13, 0.14);
       color: var(--brand-gold);
       border: 1px solid rgba(253, 212, 13, 0.35);
       font-weight: 700;
       cursor: pointer;
+    }
+    .lock-top-btn {
+      font-size: 12px;
+      padding: 7px 11px;
+      border-radius: 999px;
+      background: rgba(248, 54, 55, 0.14);
+      color: #fca5a5;
+      border: 1px solid rgba(248, 54, 55, 0.35);
+      font-weight: 700;
+      cursor: pointer;
+      display: none;
     }
     .tabs {
       display: grid;
@@ -299,6 +381,28 @@
   </style>
 </head>
 <body>
+  <!-- PIN Lock Overlay -->
+  <div id="lockOverlay" class="lock-overlay">
+    <div class="lock-card">
+      <div class="lock-icon">🔐</div>
+      <h2>তথ্য দিগন্ত Studio</h2>
+      <p>আনলক করতে আপনার PIN / পাসওয়ার্ড দিন</p>
+      <input
+        id="pinInput"
+        class="lock-input"
+        type="password"
+        placeholder="••••••"
+        onkeydown="if(event.key==='Enter') unlockVault()"
+      />
+      <label class="remember-row">
+        <input type="checkbox" id="rememberDevice" checked />
+        এই ডিভাইসে আনলক মনে রাখো
+      </label>
+      <button id="unlockBtn" class="primary-btn" onclick="unlockVault()">🔓 আনলক করুন</button>
+      <div id="lockErr" class="lock-err"></div>
+    </div>
+  </div>
+
   <div class="app">
     <div class="topbar">
       <div class="brand">
@@ -308,11 +412,14 @@
           <span id="repoSubtitle">100% GitHub-Only Renderer</span>
         </div>
       </div>
-      <button class="cfg-btn" onclick="toggleSetup()">⚙ সেটআপ</button>
+      <div class="top-btns">
+        <button id="lockTopBtn" class="lock-top-btn" onclick="lockApp()">🔒 লক</button>
+        <button class="cfg-btn" onclick="toggleSetup()">⚙ সেটআপ</button>
+      </div>
     </div>
 
     <div id="setupBox" class="setup-box">
-      <h3>🔑 GitHub কানেকশন (শুধু আপনার ব্রাউজারে সেভ থাকবে)</h3>
+      <h3>🔑 ম্যানুয়াল GitHub কানেকশন</h3>
       <div class="row-2">
         <div>
           <label class="field-label" for="cfgOwner">GitHub Username</label>
@@ -323,7 +430,7 @@
           <input class="input" type="text" id="cfgRepo" placeholder="যেমন: tathya-studio" />
         </div>
       </div>
-      <label class="field-label" for="cfgToken">GitHub Personal Access Token (repo + workflow)</label>
+      <label class="field-label" for="cfgToken">GitHub Personal Access Token</label>
       <input class="input" type="password" id="cfgToken" placeholder="ghp_xxxxxxxxxxxx" />
       <button class="save-btn" onclick="saveConfig()">✓ সেভ ও কানেক্ট করুন</button>
     </div>
@@ -401,11 +508,15 @@
   </div>
 
   <script>
+    // Injected at deploy time by pages.yml (AES-256-GCM encrypted vault, never raw token!)
+    const ENCRYPTED_VAULT = __ENCRYPTED_VAULT__;
+
     const CFG_KEY = 'td_gh_only_cfg_v3';
     const ACTIVE_KEY = 'td_gh_only_active_render';
     const USER_KEY = 'td_gh_only_user_name';
-    const CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB chunks for zero-CORS reliable GitHub API upload
+    const CHUNK_SIZE = 10 * 1024 * 1024;
 
+    let sessionToken = '';
     let pollTimer = null;
     let allHistoryItems = [];
     let activeUserFilter = 'ALL';
@@ -414,14 +525,74 @@
       return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    async function decryptVaultToken(vault, pin) {
+      const enc = new TextEncoder();
+      const keyMat = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: b64ToBytes(vault.s), iterations: 100000, hash: 'SHA-256' },
+        keyMat,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+      const plain = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64ToBytes(vault.i) },
+        key,
+        b64ToBytes(vault.c)
+      );
+      return new TextDecoder().decode(plain);
+    }
+
+    async function unlockVault() {
+      const pin = document.getElementById('pinInput').value.trim();
+      const errEl = document.getElementById('lockErr');
+      const btn = document.getElementById('unlockBtn');
+      if (!pin) { errEl.textContent = 'অনুগ্রহ করে PIN দিন।'; return; }
+      btn.disabled = true;
+      errEl.textContent = 'যাচাই হচ্ছে...';
+      try {
+        const token = await decryptVaultToken(ENCRYPTED_VAULT, pin);
+        sessionToken = token;
+        const [owner, repo] = (ENCRYPTED_VAULT.r || '').split('/');
+        if (document.getElementById('rememberDevice').checked) {
+          localStorage.setItem(CFG_KEY, JSON.stringify({ owner, repo, token }));
+        }
+        document.getElementById('lockOverlay').classList.remove('show');
+        document.getElementById('lockTopBtn').style.display = 'inline-block';
+        if (owner && repo) document.getElementById('repoSubtitle').textContent = owner + '/' + repo;
+        loadHistory(false);
+        restoreActiveRender();
+      } catch (e) {
+        errEl.textContent = '❌ ভুল PIN বা পাসওয়ার্ড! আবার চেষ্টা করুন।';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function lockApp() {
+      sessionToken = '';
+      localStorage.removeItem(CFG_KEY);
+      document.getElementById('pinInput').value = '';
+      document.getElementById('lockErr').textContent = '';
+      document.getElementById('lockOverlay').classList.add('show');
+    }
+
     function autoDetectRepo() {
+      if (ENCRYPTED_VAULT && ENCRYPTED_VAULT.r) {
+        const parts = ENCRYPTED_VAULT.r.split('/');
+        if (parts.length === 2) return { owner: parts[0], repo: parts[1] };
+      }
       const host = window.location.hostname || '';
       const pathParts = (window.location.pathname || '').split('/').filter(Boolean);
       if (host.endsWith('.github.io')) {
-        return {
-          owner: host.replace('.github.io', ''),
-          repo: pathParts[0] || ''
-        };
+        return { owner: host.replace('.github.io', ''), repo: pathParts[0] || '' };
       }
       return { owner: '', repo: '' };
     }
@@ -433,7 +604,7 @@
       return {
         owner: (saved.owner || detected.owner || '').trim(),
         repo: (saved.repo || detected.repo || '').trim(),
-        token: (saved.token || '').trim()
+        token: (sessionToken || saved.token || '').trim()
       };
     }
 
@@ -451,6 +622,7 @@
         alert('অনুগ্রহ করে Username, Repo Name এবং Token তিনটিই দিন!');
         return;
       }
+      sessionToken = token;
       localStorage.setItem(CFG_KEY, JSON.stringify({ owner, repo, token }));
       document.getElementById('repoSubtitle').textContent = owner + '/' + repo;
       toggleSetup(false);
@@ -458,10 +630,7 @@
     }
 
     function ghHeaders(token, json = false) {
-      const h = {
-        Authorization: 'Bearer ' + token,
-        Accept: 'application/vnd.github+json'
-      };
+      const h = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
       if (json) h['Content-Type'] = 'application/json';
       return h;
     }
@@ -469,17 +638,17 @@
     async function ghFetch(path, opts = {}) {
       const cfg = getConfig();
       if (!cfg.owner || !cfg.repo || !cfg.token) {
-        toggleSetup(true);
-        throw new Error('আগে ⚙ সেটআপ থেকে GitHub Token ও রিপো সেভ করুন।');
+        if (ENCRYPTED_VAULT) document.getElementById('lockOverlay').classList.add('show');
+        else toggleSetup(true);
+        throw new Error('আগে PIN দিয়ে আনলক করুন বা Token সেভ করুন।');
       }
       const url = path.startsWith('http')
         ? path
         : `https://api.github.com/repos/${cfg.owner}/${cfg.repo}${path}`;
-      const res = await fetch(url, {
+      return fetch(url, {
         ...opts,
         headers: { ...ghHeaders(cfg.token, Boolean(opts.body)), ...(opts.headers || {}) }
       });
-      return res;
     }
 
     function switchTab(tab) {
@@ -545,11 +714,10 @@
     async function startRender() {
       const cfg = getConfig();
       if (!cfg.owner || !cfg.repo || !cfg.token) {
-        toggleSetup(true);
-        alert('আগে ⚙ সেটআপ থেকে GitHub Token সেভ করুন!');
+        if (ENCRYPTED_VAULT) document.getElementById('lockOverlay').classList.add('show');
+        else toggleSetup(true);
         return;
       }
-
       const fileInput = document.getElementById('zipFile');
       const directZipUrl = document.getElementById('directZipUrl').value.trim();
       const compId = document.getElementById('compId').value.trim() || 'Main';
@@ -576,7 +744,6 @@
       };
 
       try {
-        // 1. Create metadata pre-release (stores title, user, and live progress)
         setProgress(2, 'প্রস্তুত হচ্ছে...', 'সেশন তৈরি হচ্ছে...', '');
         const relRes = await ghFetch('/releases', {
           method: 'POST',
@@ -590,12 +757,9 @@
         if (!relRes.ok) throw new Error('Release তৈরি হয়নি: ' + (await relRes.text()));
 
         let uploadBranch = '';
-
-        // 2. If ZIP file picked, upload in 10MB chunks to a clean temporary branch (zero CORS issues!)
         if (fileInput.files.length) {
           const file = fileInput.files[0];
           uploadBranch = 'tmp-upload-' + renderId;
-
           const mainRefRes = await ghFetch('/git/ref/heads/main');
           if (!mainRefRes.ok) throw new Error('main ব্রাঞ্চ পাওয়া যায়নি।');
           const mainSha = (await mainRefRes.json()).object.sha;
@@ -610,8 +774,7 @@
           for (let i = 0; i < totalChunks; i++) {
             const start = i * CHUNK_SIZE;
             const end = Math.min(file.size, start + CHUNK_SIZE);
-            const slice = file.slice(start, end);
-            const buf = await slice.arrayBuffer();
+            const buf = await file.slice(start, end).arrayBuffer();
             const b64 = arrayBufferToBase64(buf);
             const partName = 'part_' + String(i).padStart(3, '0') + '.bin';
             const upPct = Math.round(((i + 0.5) / totalChunks) * 100);
@@ -619,29 +782,18 @@
 
             const putRes = await ghFetch(`/contents/.render_tmp/${renderId}/${partName}`, {
               method: 'PUT',
-              body: JSON.stringify({
-                message: `Upload ${renderId} ${partName}`,
-                content: b64,
-                branch: uploadBranch
-              })
+              body: JSON.stringify({ message: `Upload ${renderId} ${partName}`, content: b64, branch: uploadBranch })
             });
             if (!putRes.ok) throw new Error(`আপলোড ব্যর্থ (${partName}): ` + (await putRes.text()));
           }
         }
 
-        // 3. Dispatch GitHub Actions workflow
         setProgress(6, 'রেন্ডার চালু হচ্ছে...', 'GitHub Actions ট্রিগার করা হচ্ছে...', '');
         const wfRes = await ghFetch('/actions/workflows/render.yml/dispatches', {
           method: 'POST',
           body: JSON.stringify({
             ref: 'main',
-            inputs: {
-              render_id: renderId,
-              upload_branch: uploadBranch,
-              zip_url: directZipUrl,
-              composition_id: compId,
-              crf
-            }
+            inputs: { render_id: renderId, upload_branch: uploadBranch, zip_url: directZipUrl, composition_id: compId, crf }
           })
         });
         if (!wfRes.ok) throw new Error('Workflow চালু হয়নি: ' + (await wfRes.text()));
@@ -676,7 +828,6 @@
 
       const checkNow = async () => {
         try {
-          // 1. Check completed MP4 release
           const doneRes = await ghFetch('/releases/tags/render-' + encodeURIComponent(renderId));
           if (doneRes.ok) {
             const rel = await doneRes.json();
@@ -696,7 +847,6 @@
             }
           }
 
-          // 2. Check live progress stored in src-<renderId> release body
           const srcRes = await ghFetch('/releases/tags/src-' + encodeURIComponent(renderId));
           if (srcRes.ok) {
             const srcRel = await srcRes.json();
@@ -721,7 +871,6 @@
             } catch (e) {}
           }
 
-          // 3. Fallback: check workflow runs status
           const runsRes = await ghFetch('/actions/workflows/render.yml/runs?per_page=3');
           if (runsRes.ok) {
             const runs = (await runsRes.json()).workflow_runs || [];
@@ -731,12 +880,10 @@
               localStorage.removeItem(ACTIVE_KEY);
               btn.disabled = false;
               setProgress(0, 'রেন্ডার ব্যর্থ হয়েছে', '❌ GitHub Workflow ব্যর্থ হয়েছে (' + escapeHtml(matched.conclusion) + ')।', 'error');
-              return;
             }
           }
         } catch (e) {}
       };
-
       checkNow();
       pollTimer = setInterval(checkNow, 5000);
     }
@@ -811,7 +958,7 @@
       const countEl = document.getElementById('historyCount');
       const cfg = getConfig();
       if (!cfg.token) {
-        listEl.innerHTML = '<div class="empty-state">⚙ সেটআপ থেকে GitHub Token সেভ করলে হিস্টরি দেখাবে।</div>';
+        listEl.innerHTML = '<div class="empty-state">আনলক করলে হিস্টরি দেখাবে।</div>';
         return;
       }
       if (showLoading) listEl.innerHTML = '<div class="empty-state">হিস্টরি আপডেট হচ্ছে...</div>';
@@ -869,21 +1016,7 @@
       }
     }
 
-    window.addEventListener('DOMContentLoaded', () => {
-      const cfg = getConfig();
-      document.getElementById('cfgOwner').value = cfg.owner;
-      document.getElementById('cfgRepo').value = cfg.repo;
-      document.getElementById('cfgToken').value = cfg.token;
-      if (cfg.owner && cfg.repo) {
-        document.getElementById('repoSubtitle').textContent = cfg.owner + '/' + cfg.repo;
-      }
-      if (!cfg.token) toggleSetup(true);
-
-      const savedUser = localStorage.getItem(USER_KEY);
-      if (savedUser) document.getElementById('userName').value = savedUser;
-
-      loadHistory(false);
-
+    function restoreActiveRender() {
       try {
         const active = JSON.parse(localStorage.getItem(ACTIVE_KEY) || 'null');
         if (active && active.renderId) {
@@ -892,6 +1025,35 @@
           pollStatus(active.renderId, active.startedAt);
         }
       } catch (e) {}
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const cfg = getConfig();
+      document.getElementById('cfgOwner').value = cfg.owner;
+      document.getElementById('cfgRepo').value = cfg.repo;
+      document.getElementById('cfgToken').value = cfg.token;
+      if (cfg.owner && cfg.repo) {
+        document.getElementById('repoSubtitle').textContent = cfg.owner + '/' + cfg.repo;
+      }
+
+      const savedUser = localStorage.getItem(USER_KEY);
+      if (savedUser) document.getElementById('userName').value = savedUser;
+
+      if (ENCRYPTED_VAULT) {
+        document.getElementById('lockTopBtn').style.display = 'inline-block';
+        if (!cfg.token) {
+          document.getElementById('lockOverlay').classList.add('show');
+        } else {
+          loadHistory(false);
+          restoreActiveRender();
+        }
+      } else {
+        if (!cfg.token) toggleSetup(true);
+        else {
+          loadHistory(false);
+          restoreActiveRender();
+        }
+      }
 
       if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
     });
