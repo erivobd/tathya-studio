@@ -1,0 +1,16 @@
+{
+  "name": "তথ্য দিগন্ত Studio (GitHub)",
+  "short_name": "TD Studio",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#f83637",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/1179/1179120.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
