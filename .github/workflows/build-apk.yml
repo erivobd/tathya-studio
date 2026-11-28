@@ -52,25 +52,32 @@ jobs:
             const pin = (process.env.STUDIO_PIN || "").trim();
             const repoFull = (process.env.REPO_FULL || "").trim();
 
-            let vaultJson = "null";
-            if (token && pin) {
+            function encryptWithPass(secretText, pass) {
               const salt = crypto.randomBytes(16);
               const iv = crypto.randomBytes(12);
-              const key = crypto.pbkdf2Sync(pin, salt, 100000, 32, "sha256");
+              const key = crypto.pbkdf2Sync(pass, salt, 100000, 32, "sha256");
               const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-              const enc = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
+              const enc = Buffer.concat([cipher.update(secretText, "utf8"), cipher.final()]);
               const tag = cipher.getAuthTag();
-              vaultJson = JSON.stringify({
+              return JSON.stringify({
                 s: salt.toString("base64"),
                 i: iv.toString("base64"),
                 c: Buffer.concat([enc, tag]).toString("base64"),
                 r: repoFull
               });
-              console.log("Encrypted STUDIO_TOKEN injected into APK.");
+            }
+
+            let vaultJson = "null";
+            let appVaultJson = "null";
+            if (token) {
+              appVaultJson = encryptWithPass(token, "TD_STUDIO_AUTH_VAULT_2026_V17");
+              if (pin) vaultJson = encryptWithPass(token, pin);
+              console.log("Encrypted STUDIO_TOKEN injected into APK vaults.");
             } else {
-              console.log("Secrets not set; APK will use manual settings.");
+              console.log("STUDIO_TOKEN not set; APK will use manual settings.");
             }
             html = html.replace("__ENCRYPTED_VAULT__", vaultJson);
+            html = html.replace("__APP_VAULT__", appVaultJson);
             fs.writeFileSync(path, html, "utf8");
           '
 
@@ -90,8 +97,8 @@ jobs:
       - name: Extract App Version Metadata
         id: ver
         run: |
-          VER_NAME=$(grep -oP 'versionName\s+"\K[^"]+' android-app/app/build.gradle || echo "1.6.0")
-          VER_CODE=$(grep -oP 'versionCode\s+\K\d+' android-app/app/build.gradle || echo "7")
+          VER_NAME=$(grep -oP 'versionName\s+"\K[^"]+' android-app/app/build.gradle || echo "1.7.0")
+          VER_CODE=$(grep -oP 'versionCode\s+\K\d+' android-app/app/build.gradle || echo "8")
           echo "name=$VER_NAME" >> "$GITHUB_OUTPUT"
           echo "code=$VER_CODE" >> "$GITHUB_OUTPUT"
           echo "Building APK v$VER_NAME (Build $VER_CODE)"
