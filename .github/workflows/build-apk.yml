@@ -37,6 +37,12 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Bundle Offline LAME MP3 Encoder (lame.min.js)
+        run: |
+          npm install --no-save lamejs@1.2.1
+          cp node_modules/lamejs/lame.min.js android-app/app/src/main/assets/www/lame.min.js
+          ls -lh android-app/app/src/main/assets/www/lame.min.js
+
       - name: Encrypt Token Vault into Android App Assets
         env:
           STUDIO_TOKEN: ${{ secrets.STUDIO_TOKEN }}
