@@ -1,0 +1,76 @@
+name: Auto Cleanup 24h Releases
+
+on:
+  schedule:
+    - cron: '0 * * * *' # Runs automatically every hour
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup-24h:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete render-* & src-* Releases Older Than 24 Hours
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const https = require("https");
+            const repo = process.env.REPO;
+            const token = process.env.GH_TOKEN;
+            const CUTOFF_MS = 24 * 60 * 60 * 1000;
+            const PROTECTED = new Set(["app-latest", "app-access-control"]);
+
+            function api(method, path) {
+              return new Promise((resolve, reject) => {
+                const req = https.request({
+                  hostname: "api.github.com",
+                  path: `/repos/${repo}${path}`,
+                  method,
+                  headers: {
+                    "Authorization": `Bearer ${token}`,
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "TathyaDiganta-AutoCleanup"
+                  }
+                }, res => {
+                  let data = "";
+                  res.on("data", c => data += c);
+                  res.on("end", () => resolve({ status: res.statusCode, body: data }));
+                });
+                req.on("error", reject);
+                req.end();
+              });
+            }
+
+            (async () => {
+              const now = Date.now();
+              let deleted = 0;
+              for (let page = 1; page <= 5; page++) {
+                const res = await api("GET", `/releases?per_page=100&page=${page}`);
+                if (res.status !== 200) break;
+                const rels = JSON.parse(res.body || "[]");
+                if (!rels.length) break;
+
+                for (const rel of rels) {
+                  const tag = (rel.tag_name || "").trim();
+                  if (!tag || PROTECTED.has(tag)) continue;
+                  if (!tag.startsWith("render-") && !tag.startsWith("src-")) continue;
+
+                  const ts = new Date(rel.published_at || rel.created_at).getTime();
+                  if (!ts || (now - ts) < CUTOFF_MS) continue;
+
+                  console.log(`Deleting expired (>24h) release: ${tag} (ID ${rel.id})`);
+                  await api("DELETE", `/releases/${rel.id}`);
+                  await api("DELETE", `/git/refs/tags/${encodeURIComponent(tag)}`);
+                  deleted++;
+                }
+              }
+              console.log(`Cleanup complete. Total expired releases deleted: ${deleted}`);
+            })().catch(err => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
