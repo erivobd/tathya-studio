@@ -1,4 +1,4 @@
-name: Render Remotion ZIP to MP4 (GitHub-Only v3)
+name: Render Remotion ZIP to MP4 (GitHub-Only v4 + Email)
 
 on:
   workflow_dispatch:
@@ -254,6 +254,159 @@ jobs:
           files: /tmp/output.mp4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Send Completion Email to User
+        continue-on-error: true
+        env:
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          INPUT_CRF: ${{ github.event.inputs.crf }}
+        run: |
+          python3 - << 'PYEOF'
+          import html
+          import json
+          import os
+          import smtplib
+          import subprocess
+          from email.mime.multipart import MIMEMultipart
+          from email.mime.text import MIMEText
+
+          smtp_email = (os.environ.get("SMTP_EMAIL") or "").strip()
+          smtp_pass = (os.environ.get("SMTP_APP_PASSWORD") or "").replace(" ", "").strip()
+          render_id = (os.environ.get("RENDER_ID") or "").strip()
+          crf = (os.environ.get("INPUT_CRF") or "20").strip()
+
+          if not smtp_email or not smtp_pass:
+              print("SMTP_EMAIL or SMTP_APP_PASSWORD secret not configured; skipping email.")
+              raise SystemExit(0)
+
+          meta = {}
+          try:
+              raw = subprocess.check_output(
+                  ["gh", "release", "view", f"src-{render_id}", "--json", "body", "-q", ".body"],
+                  text=True
+              ).strip()
+              if raw.startswith("{"):
+                  meta = json.loads(raw)
+          except Exception as e:
+              print("Could not read src metadata:", e)
+
+          to_email = (meta.get("userEmail") or "").strip()
+          if not to_email or "@" not in to_email:
+              print("No valid userEmail found in render metadata; skipping email.")
+              raise SystemExit(0)
+
+          user_name = (meta.get("userName") or "ক্রিয়েটর").strip()
+          project_name = (meta.get("projectName") or f"Render {render_id}").strip()
+
+          dl_url = ""
+          size_mb = 0.0
+          try:
+              rel_raw = subprocess.check_output(
+                  ["gh", "release", "view", f"render-{render_id}", "--json", "assets"],
+                  text=True
+              ).strip()
+              rel_obj = json.loads(rel_raw)
+              assets = rel_obj.get("assets") or []
+              if assets:
+                  dl_url = assets[0].get("url") or ""
+                  size_mb = (assets[0].get("size") or 0) / (1024 * 1024)
+          except Exception as e:
+              print("Could not read render release assets:", e)
+
+          if not dl_url:
+              repo = os.environ.get("GITHUB_REPOSITORY", "")
+              if repo:
+                  dl_url = f"https://github.com/{repo}/releases/download/render-{render_id}/output.mp4"
+
+          if size_mb <= 0 and os.path.exists("/tmp/output.mp4"):
+              size_mb = os.path.getsize("/tmp/output.mp4") / (1024 * 1024)
+
+          quality_label = "High (CRF 18)" if crf == "18" else ("Fast (CRF 24)" if crf == "24" else f"Balanced (CRF {crf})")
+          safe_user = html.escape(user_name)
+          safe_proj = html.escape(project_name)
+          safe_url = html.escape(dl_url)
+
+          subject = f"🎬 ভিডিও প্রস্তুত: {project_name} — তথ্য দিগন্ত Studio"
+          plain_body = (
+              f"প্রিয় {user_name},\n\n"
+              f"আপনার '{project_name}' ভিডিওর ক্লাউড রেন্ডার সম্পন্ন হয়েছে!\n"
+              f"• ফাইল সাইজ: {size_mb:.1f} MB\n"
+              f"• কোয়ালিটি: {quality_label}\n\n"
+              f"সরাসরি ডাউনলোড লিংক:\n{dl_url}\n\n"
+              f"নোট: সার্ভার স্টোরেজ ক্লিন রাখার জন্য ভিডিওটি ২৪ ঘণ্টা পর অটোমেটিক ডিলিট হয়ে যাবে। "
+              f"তাই এর আগেই ডাউনলোড করে রাখুন।\n\n"
+              f"— তথ্য দিগন্ত Studio"
+          )
+
+          html_body = f"""<!DOCTYPE html>
+          <html lang="bn">
+          <body style="margin:0;padding:0;background:#f3f6fc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="padding:24px 12px;">
+              <tr>
+                <td align="center">
+                  <table width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:20px;overflow:hidden;box-shadow:0 10px 28px rgba(37,99,235,0.12);border:1px solid #e2e8f0;">
+                    <tr>
+                      <td style="background:linear-gradient(135deg,#1d4ed8,#2563eb,#0ea5e9);padding:24px 22px;color:#ffffff;">
+                        <div style="font-size:13px;font-weight:700;opacity:0.9;letter-spacing:0.3px;">তথ্য দিগন্ত Studio • Cloud Render</div>
+                        <div style="font-size:21px;font-weight:800;margin-top:6px;">🎬 আপনার ভিডিও তৈরি সম্পন্ন!</div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style="padding:22px;color:#0f172a;">
+                        <p style="margin:0 0 12px;font-size:15px;">প্রিয় <strong>{safe_user}</strong>,</p>
+                        <p style="margin:0 0 18px;font-size:14.5px;line-height:1.6;color:#334155;">
+                          আপনার ডকুমেন্টারি ভিডিওটি সফলভাবে রেন্ডার হয়ে ডাউনলোডের জন্য প্রস্তুত রয়েছে।
+                        </p>
+                        <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8faff;border:1px solid #dbeafe;border-radius:14px;padding:14px 16px;margin-bottom:20px;">
+                          <tr>
+                            <td style="font-size:13.5px;color:#475569;padding:4px 0;">প্রজেক্টের নাম</td>
+                            <td align="right" style="font-size:14px;font-weight:700;color:#0f172a;padding:4px 0;">{safe_proj}</td>
+                          </tr>
+                          <tr>
+                            <td style="font-size:13.5px;color:#475569;padding:4px 0;">ফাইল সাইজ</td>
+                            <td align="right" style="font-size:14px;font-weight:700;color:#2563eb;padding:4px 0;">{size_mb:.1f} MB</td>
+                          </tr>
+                          <tr>
+                            <td style="font-size:13.5px;color:#475569;padding:4px 0;">কোয়ালিটি</td>
+                            <td align="right" style="font-size:14px;font-weight:700;color:#059669;padding:4px 0;">{quality_label}</td>
+                          </tr>
+                        </table>
+                        <div style="text-align:center;margin:22px 0;">
+                          <a href="{safe_url}" style="display:inline-block;background:linear-gradient(135deg,#2563eb,#6366f1);color:#ffffff;text-decoration:none;font-size:15px;font-weight:800;padding:14px 28px;border-radius:999px;box-shadow:0 8px 18px rgba(37,99,235,0.32);">
+                            ⬇ ভিডিও ডাউনলোড করুন (MP4)
+                          </a>
+                        </div>
+                        <p style="margin:14px 0 0;font-size:12.5px;line-height:1.55;color:#64748b;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:10px 12px;">
+                          ⏳ <strong>মনে রাখবেন:</strong> ক্লাউড স্টোরেজ ফ্রি রাখার জন্য ভিডিওটি <strong>২৪ ঘণ্টা পর অটোমেটিক ডিলিট</strong> হয়ে যাবে। এর আগেই ডাউনলোড করে সেভ করে রাখুন।
+                        </p>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style="background:#f8fafc;padding:14px 22px;text-align:center;font-size:12px;color:#94a3b8;border-top:1px solid #e2e8f0;">
+                        তথ্য দিগন্ত Studio • অটোমেটেড রেন্ডার নোটিফিকেশন
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+          </body>
+          </html>"""
+
+          msg = MIMEMultipart("alternative")
+          msg["Subject"] = subject
+          msg["From"] = f"Tathya Diganta Studio <{smtp_email}>"
+          msg["To"] = to_email
+          msg.attach(MIMEText(plain_body, "plain", "utf-8"))
+          msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+          with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+              server.login(smtp_email, smtp_pass)
+              server.sendmail(smtp_email, [to_email], msg.as_string())
+
+          print(f"Completion email sent successfully to {to_email}!")
+          PYEOF
 
       - name: Cleanup Temp Branch on Failure
         if: failure()
