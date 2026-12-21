@@ -1,4 +1,4 @@
-name: Render Remotion ZIP to MP4 (GitHub-Only v4 + Email)
+name: Render Remotion ZIP to MP4 (8x Parallel Matrix v5 + Email)
 
 on:
   workflow_dispatch:
@@ -23,18 +23,27 @@ on:
         required: false
         default: '20'
 
+env:
+  RENDER_ID: ${{ github.event.inputs.render_id }}
+  UPLOAD_BRANCH: ${{ github.event.inputs.upload_branch }}
+  ZIP_URL: ${{ github.event.inputs.zip_url }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  NUM_RUNNERS: '8'
+
 jobs:
-  render:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 25
     permissions:
       contents: write
-
-    env:
-      RENDER_ID: ${{ github.event.inputs.render_id }}
-      UPLOAD_BRANCH: ${{ github.event.inputs.upload_branch }}
-      ZIP_URL: ${{ github.event.inputs.zip_url }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      matrix_json: ${{ steps.plan.outputs.matrix_json }}
+      total_frames: ${{ steps.plan.outputs.total_frames }}
+      comp_id: ${{ steps.plan.outputs.comp_id }}
+      entry_file: ${{ steps.plan.outputs.entry_file }}
+      project_dir: ${{ steps.plan.outputs.project_dir }}
+      resolved_zip_url: ${{ steps.fetch.outputs.resolved_zip_url }}
+      chunk_count: ${{ steps.plan.outputs.chunk_count }}
 
     steps:
       - name: Checkout repository
@@ -55,37 +64,27 @@ jobs:
             ~/.cache/remotion
           key: remotion-gh-only-${{ runner.os }}-v3
 
-      - name: Fetch Project ZIP & Cleanup Temp Branch
+      - name: Fetch Project ZIP & Ensure Release Asset
+        id: fetch
         run: |
-          update_progress() {
-            node -e '
-              const { execFileSync } = require("child_process");
-              const tag = "src-" + process.env.RENDER_ID;
-              let meta = {};
-              try {
-                const raw = execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim();
-                meta = JSON.parse(raw);
-              } catch (e) {}
-              meta.progress = {
-                percent: Number(process.argv[1]),
-                stage: process.argv[2],
-                detail: process.argv[3],
-                status: process.argv[4] || "processing",
-                updatedAt: Date.now()
-              };
-              execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" });
-            ' "$1" "$2" "$3" "${4:-processing}" || true
-          }
-
-          update_progress 8 "প্রজেক্ট নামানো হচ্ছে..." "ZIP ফাইল একত্রিত করা হচ্ছে"
+          node -e '
+            const { execFileSync } = require("child_process");
+            const tag = "src-" + process.env.RENDER_ID;
+            let meta = {};
+            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+            meta.progress = { percent: 6, stage: "প্রজেক্ট প্রস্তুত হচ্ছে...", detail: "ZIP নামানো ও ৮টি রানারে ভাগ করা হচ্ছে", status: "processing", updatedAt: Date.now() };
+            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+          '
 
           mkdir -p project_workspace
+          RESOLVED_URL="$ZIP_URL"
           if [ -n "$UPLOAD_BRANCH" ]; then
             git fetch origin "$UPLOAD_BRANCH" --depth=1
             git checkout FETCH_HEAD -- ".render_tmp/${RENDER_ID}"
             cat ".render_tmp/${RENDER_ID}"/part_*.bin > project.zip
             rm -rf ".render_tmp/${RENDER_ID}"
             git push origin --delete "$UPLOAD_BRANCH" || true
+            RESOLVED_URL="artifact://project-zip-${RENDER_ID}"
           elif [ -n "$ZIP_URL" ]; then
             curl -fL "$ZIP_URL" -o project.zip
           else
@@ -93,21 +92,15 @@ jobs:
             exit 1
           fi
 
+          echo "resolved_zip_url=$RESOLVED_URL" >> "$GITHUB_OUTPUT"
           unzip -q project.zip -d project_workspace
           chmod -R u+rwX project_workspace
 
-      - name: Validate Project & Install Dependencies
-        id: setup_project
+      - name: Inspect Project & Plan 8 Parallel Chunks
+        id: plan
+        env:
+          INPUT_COMP_ID: ${{ github.event.inputs.composition_id }}
         run: |
-          node -e '
-            const { execFileSync } = require("child_process");
-            const tag = "src-" + process.env.RENDER_ID;
-            let meta = {};
-            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
-            meta.progress = { percent: 14, stage: "প্যাকেজ ইনস্টল হচ্ছে...", detail: "Remotion ও ডিপেন্ডেন্সি প্রস্তুত হচ্ছে", status: "processing", updatedAt: Date.now() };
-            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
-          '
-
           PKG_PATH=$(find project_workspace -name "package.json" -not -path "*/node_modules/*" | head -n 1)
           if [ -z "$PKG_PATH" ]; then
             echo "Error: No package.json found in ZIP"
@@ -123,14 +116,6 @@ jobs:
 
           npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Render Video to MP4 with Live Progress
-        env:
-          PROJECT_DIR: ${{ steps.setup_project.outputs.project_dir }}
-          INPUT_COMP_ID: ${{ github.event.inputs.composition_id }}
-          INPUT_CRF: ${{ github.event.inputs.crf }}
-        run: |
-          cd "$PROJECT_DIR"
-
           if [ -f "src/index.ts" ]; then
             ENTRY_FILE="src/index.ts"
           elif [ -f "src/index.tsx" ]; then
@@ -139,56 +124,242 @@ jobs:
             ENTRY_FILE=$(find . -maxdepth 3 \( -name "index.ts" -o -name "index.tsx" \) -not -path "*/node_modules/*" | head -n 1)
           fi
 
-          COMP_ID="$INPUT_COMP_ID"
-          if [ -z "$COMP_ID" ]; then
-            COMP_ID=$(npx remotion compositions "$ENTRY_FILE" --quiet | grep -E '^[A-Za-z0-9_-]+' | tail -n 1 | awk '{print $1}')
-          fi
-          if [ -z "$COMP_ID" ]; then
-            COMP_ID="Main"
-          fi
+          COMP_ID="${INPUT_COMP_ID:-Main}"
+          echo "entry_file=$ENTRY_FILE" >> "$GITHUB_OUTPUT"
 
-          CRF="${INPUT_CRF:-20}"
-          echo "Entry: $ENTRY_FILE | Composition: $COMP_ID | CRF: $CRF"
-          export ENTRY_FILE COMP_ID CRF
+          # Query exact durationInFrames from Remotion CLI
+          COMP_OUT=$(npx remotion compositions "$ENTRY_FILE" --quiet 2>&1 || true)
+          echo "$COMP_OUT"
+          export COMP_OUT COMP_ID
 
           node -e '
-            const { spawn, execFile, execFileSync } = require("child_process");
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            const compOut = process.env.COMP_OUT || "";
+            let compId = process.env.COMP_ID || "Main";
+            let totalFrames = 0;
+
+            // Parse Remotion compositions output: e.g. "Main    30    1920x1080    11601 (6m 26s)"
+            const lines = compOut.split(/\r?\n/);
+            for (const line of lines) {
+              const m = line.trim().match(/^([A-Za-z0-9_-]+)\s+\d+(?:\.\d+)?\s+\d+x\d+\s+(\d+)/);
+              if (m) {
+                if (m[1] === compId || totalFrames === 0) {
+                  compId = m[1];
+                  totalFrames = parseInt(m[2], 10);
+                  if (m[1] === process.env.COMP_ID) break;
+                }
+              }
+            }
+
+            // Fallback: inspect scene.json totalFrames / durationSec
+            if (!totalFrames) {
+              for (const p of ["src/scene.json", "scene.json"]) {
+                if (fs.existsSync(p)) {
+                  try {
+                    const sc = JSON.parse(fs.readFileSync(p, "utf8"));
+                    const fps = Number(sc.fps || 30);
+                    if (sc.totalFrames) totalFrames = Number(sc.totalFrames);
+                    else if (sc.durationInFrames) totalFrames = Number(sc.durationInFrames);
+                    else if (sc.durationSec) totalFrames = Math.ceil(Number(sc.durationSec) * fps);
+                    else if (Array.isArray(sc.beats) && sc.beats.length) {
+                      const last = sc.beats[sc.beats.length - 1];
+                      if (last.endFrame) totalFrames = Number(last.endFrame);
+                      else if (last.endSec) totalFrames = Math.ceil(Number(last.endSec) * fps);
+                    }
+                    if (totalFrames > 0) break;
+                  } catch (e) {}
+                }
+              }
+            }
+
+            if (!totalFrames || totalFrames < 30) {
+              console.error("Could not determine totalFrames from Remotion compositions.");
+              process.exit(1);
+            }
+
+            const desired = Number(process.env.NUM_RUNNERS || 8);
+            const numChunks = totalFrames < 240 ? 1 : Math.min(desired, Math.max(2, Math.floor(totalFrames / 90)));
+            const base = Math.floor(totalFrames / numChunks);
+            const rem = totalFrames % numChunks;
+            const chunks = [];
+            let cur = 0;
+            for (let i = 0; i < numChunks; i++) {
+              const len = base + (i < rem ? 1 : 0);
+              const start = cur;
+              const end = cur + len - 1;
+              chunks.push({ idx: i, num: i + 1, start, end, total: len });
+              cur = end + 1;
+            }
+
+            // Initialize 8-runner status array inside src-<renderId>
             const tag = "src-" + process.env.RENDER_ID;
+            let meta = {};
+            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+            meta.runners = chunks.map(c => ({
+              idx: c.idx,
+              num: c.num,
+              start: c.start,
+              end: c.end,
+              percent: 0,
+              status: "queued",
+              detail: "অপেক্ষমাণ",
+              updatedAt: Date.now()
+            }));
+            meta.progress = {
+              percent: 12,
+              stage: `${numChunks}টি প্যারালাল রানার চালু হচ্ছে...`,
+              detail: `মোট ${totalFrames} ফ্রেম (${numChunks} ভাগে রেন্ডার)`,
+              status: "processing",
+              updatedAt: Date.now()
+            };
+            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `comp_id=${compId}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `total_frames=${totalFrames}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `chunk_count=${numChunks}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix_json=${JSON.stringify(chunks)}\n`);
+          '
+
+      - name: Upload Prepared Workspace Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-zip-${{ env.RENDER_ID }}
+          path: project.zip
+          retention-days: 1
+
+  render-chunks:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: true
+      max-parallel: 8
+      matrix:
+        chunk: ${{ fromJson(needs.prepare.outputs.matrix_json) }}
+
+    steps:
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache npm & Remotion Chromium
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/remotion
+          key: remotion-gh-only-${{ runner.os }}-v3
+
+      - name: Download Project ZIP Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: project-zip-${{ env.RENDER_ID }}
+          path: .
+
+      - name: Render Assigned Chunk (${{ matrix.chunk.num }}/${{ needs.prepare.outputs.chunk_count }})
+        env:
+          PROJECT_DIR: ${{ needs.prepare.outputs.project_dir }}
+          ENTRY_FILE: ${{ needs.prepare.outputs.entry_file }}
+          COMP_ID: ${{ needs.prepare.outputs.comp_id }}
+          INPUT_CRF: ${{ github.event.inputs.crf }}
+          CHUNK_IDX: ${{ matrix.chunk.idx }}
+          CHUNK_NUM: ${{ matrix.chunk.num }}
+          CHUNK_START: ${{ matrix.chunk.start }}
+          CHUNK_END: ${{ matrix.chunk.end }}
+          CHUNK_TOTAL: ${{ matrix.chunk.total }}
+          TOTAL_FRAMES: ${{ needs.prepare.outputs.total_frames }}
+          CHUNK_COUNT: ${{ needs.prepare.outputs.chunk_count }}
+        run: |
+          mkdir -p project_workspace
+          unzip -q project.zip -d project_workspace
+          chmod -R u+rwX project_workspace
+          cd "$PROJECT_DIR"
+          npm install --legacy-peer-deps --no-audit --no-fund
+
+          node -e '
+            const { spawn, execFileSync } = require("child_process");
+            const tag = "src-" + process.env.RENDER_ID;
+            const idx = Number(process.env.CHUNK_IDX);
+            const num = Number(process.env.CHUNK_NUM);
+            const start = Number(process.env.CHUNK_START);
+            const end = Number(process.env.CHUNK_END);
+            const chunkTotal = Number(process.env.CHUNK_TOTAL);
+            const chunkCount = Number(process.env.CHUNK_COUNT);
             const entry = process.env.ENTRY_FILE;
             const comp = process.env.COMP_ID;
-            const crf = process.env.CRF || "20";
+            const crf = process.env.INPUT_CRF || "20";
+            const outFile = `/tmp/chunk_${String(idx).padStart(2, "0")}.mp4`;
+
+            let maxPct = 0;
             let lastSent = 0;
-            let maxPct = 18;
-            let cachedMeta = {};
             const errLines = [];
 
-            execFile("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], (err, out) => {
-              if (!err && out) { try { cachedMeta = JSON.parse(out.trim()); } catch (e) {} }
-              send(18, "রেন্ডার শুরু হয়েছে...", "ফ্রেম তৈরি হচ্ছে (CRF " + crf + ")");
-            });
+            const updateRunner = (pct, status, detail, retries = 1) => {
+              for (let attempt = 0; attempt < retries; attempt++) {
+                try {
+                  const raw = execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim();
+                  const meta = raw.startsWith("{") ? JSON.parse(raw) : {};
+                  if (!Array.isArray(meta.runners) || meta.runners.length !== chunkCount) {
+                    meta.runners = Array.from({ length: chunkCount }, (_, i) => ({
+                      idx: i, num: i + 1, percent: 0, status: "queued", detail: "অপেক্ষমাণ", updatedAt: Date.now()
+                    }));
+                  }
+                  const prevPct = Number((meta.runners[idx] && meta.runners[idx].percent) || 0);
+                  const finalPct = status === "done" ? 100 : Math.max(prevPct, Math.min(99, pct));
+                  meta.runners[idx] = {
+                    ...(meta.runners[idx] || {}),
+                    idx, num, start, end,
+                    percent: finalPct,
+                    status,
+                    detail,
+                    updatedAt: Date.now()
+                  };
+                  const sumPct = meta.runners.reduce((acc, r) => acc + Number(r.percent || 0), 0);
+                  const avgPct = sumPct / Math.max(1, meta.runners.length);
+                  const doneCnt = meta.runners.filter(r => r.status === "done").length;
+                  const overall = Math.min(92, Math.max(14, Math.round(14 + avgPct * 0.78)));
 
-            const send = (percent, stage, detail, status = "processing") => {
-              if (status === "processing") {
-                if (percent < maxPct) percent = maxPct;
-                maxPct = percent;
+                  if (status === "failed") {
+                    meta.progress = {
+                      percent: overall,
+                      stage: `রানার #${num} ব্যর্থ হয়েছে`,
+                      detail: detail || "রেন্ডার এরর",
+                      status: "failed",
+                      updatedAt: Date.now()
+                    };
+                  } else {
+                    meta.progress = {
+                      percent: overall,
+                      stage: `${chunkCount}টি রানারে প্যারালাল রেন্ডার চলছে...`,
+                      detail: `সম্পন্ন: ${doneCnt}/${chunkCount} রানার • গড় ${Math.round(avgPct)}%`,
+                      status: "processing",
+                      updatedAt: Date.now()
+                    };
+                  }
+                  execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" });
+                  return;
+                } catch (e) {
+                  const waitMs = 300 + Math.floor(Math.random() * 600);
+                  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+                }
               }
-              cachedMeta.progress = { percent, stage, detail, status, updatedAt: Date.now() };
-              execFile("gh", ["release", "edit", tag, "--notes", JSON.stringify(cachedMeta)], () => {});
             };
 
-            const sendSync = (percent, stage, detail, status = "processing") => {
-              cachedMeta.progress = { percent, stage, detail, status, updatedAt: Date.now() };
-              try {
-                execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(cachedMeta)], { stdio: "ignore" });
-              } catch (e) {}
-            };
+            // Stagger initial write slightly by runner index to avoid concurrent write burst
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, idx * 650);
+            updateRunner(2, "rendering", `ফ্রেম ${start}-${end}`, 2);
 
             const child = spawn(
               "npx",
               [
-                "remotion", "render", entry, comp, "/tmp/output.mp4",
+                "remotion", "render", entry, comp, outFile,
+                `--frames=${start}-${end}`,
                 "--codec=h264",
-                "--crf=" + crf,
+                `--crf=${crf}`,
                 "--pixel-format=yuv420p",
                 "--concurrency=2"
               ],
@@ -199,7 +370,7 @@ jobs:
               const txt = chunk.toString();
               process.stdout.write(txt);
               const clean = txt.replace(/\x1b\[[0-9;]*m/g, "");
-              if (isErr || /error|exception|failed/i.test(clean)) {
+              if (isErr || /error|exception|failed|ReferenceError|TypeError/i.test(clean)) {
                 clean.split(/\r?\n/).forEach(l => {
                   const s = l.trim();
                   if (s) { errLines.push(s); if (errLines.length > 8) errLines.shift(); }
@@ -207,7 +378,7 @@ jobs:
               }
 
               const now = Date.now();
-              if (now - lastSent < 6000) return;
+              if (now - lastSent < 8000) return;
 
               const mRender = clean.match(/Rendered\s+(\d+)\s*\/\s*(\d+)/i);
               const mEncode = clean.match(/(?:Encoded|Stitched)\s+(\d+)\s*\/\s*(\d+)/i);
@@ -215,27 +386,36 @@ jobs:
 
               if (mRender) {
                 const cur = parseInt(mRender[1], 10);
-                const tot = parseInt(mRender[2], 10);
+                const tot = parseInt(mRender[2], 10) || chunkTotal;
                 if (tot > 0 && cur <= tot) {
-                  const pct = Math.min(84, Math.max(18, Math.round(18 + (cur / tot) * 66)));
-                  lastSent = now;
-                  send(pct, "ভিডিও রেন্ডার হচ্ছে...", `ফ্রেম ${cur} / ${tot}`);
+                  const pct = Math.min(86, Math.max(3, Math.round((cur / tot) * 86)));
+                  if (pct > maxPct) {
+                    maxPct = pct;
+                    lastSent = now;
+                    updateRunner(pct, "rendering", `${cur}/${tot} ফ্রেম`, 1);
+                  }
                 }
               } else if (mEncode) {
                 const cur = parseInt(mEncode[1], 10);
-                const tot = parseInt(mEncode[2], 10);
+                const tot = parseInt(mEncode[2], 10) || chunkTotal;
                 if (tot > 0 && cur <= tot) {
-                  const pct = Math.min(95, Math.max(84, Math.round(84 + (cur / tot) * 11)));
-                  lastSent = now;
-                  send(pct, "ভিডিও এনকোডিং হচ্ছে...", `এনকোড ${cur} / ${tot}`);
+                  const pct = Math.min(97, Math.max(86, Math.round(86 + (cur / tot) * 11)));
+                  if (pct > maxPct) {
+                    maxPct = pct;
+                    lastSent = now;
+                    updateRunner(pct, "rendering", `এনকোড ${cur}/${tot}`, 1);
+                  }
                 }
               } else if (mGeneric) {
                 const cur = parseInt(mGeneric[1], 10);
                 const tot = parseInt(mGeneric[2], 10);
                 if (tot > 20 && cur <= tot) {
-                  const pct = Math.min(94, Math.max(20, Math.round(20 + (cur / tot) * 74)));
-                  lastSent = now;
-                  send(pct, "রেন্ডারিং চলছে...", `ফ্রেম ${cur} / ${tot}`);
+                  const pct = Math.min(95, Math.max(4, Math.round((cur / tot) * 95)));
+                  if (pct > maxPct) {
+                    maxPct = pct;
+                    lastSent = now;
+                    updateRunner(pct, "rendering", `${cur}/${tot}`, 1);
+                  }
                 }
               }
             };
@@ -244,16 +424,90 @@ jobs:
             child.stderr.on("data", (c) => parseChunk(c, true));
             child.on("close", (code) => {
               if (code === 0) {
-                sendSync(96, "MP4 আপলোড হচ্ছে...", "ডাউনলোড লিংক তৈরি হচ্ছে", "processing");
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, (idx % 4) * 450);
+                updateRunner(100, "done", "সম্পন্ন ✓", 3);
               } else {
-                const tail = errLines.slice(-3).join(" | ").slice(0, 300);
-                sendSync(maxPct, "রেন্ডার ব্যর্থ হয়েছে", tail || ("Exit code " + code), "failed");
+                const tail = errLines.slice(-3).join(" | ").slice(0, 280);
+                updateRunner(maxPct, "failed", tail || ("Exit code " + code), 3);
               }
               process.exit(code);
             });
           '
 
-      - name: Upload Rendered MP4 as Release Asset
+      - name: Upload Rendered Chunk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ env.RENDER_ID }}-${{ matrix.chunk.idx }}
+          path: /tmp/chunk_*.mp4
+          retention-days: 1
+
+  merge:
+    needs: [prepare, render-chunks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download All Rendered Chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-${{ env.RENDER_ID }}-*
+          merge-multiple: true
+          path: /tmp/chunks
+
+      - name: Merge Chunks Seamlessly with FFmpeg
+        env:
+          CHUNK_COUNT: ${{ needs.prepare.outputs.chunk_count }}
+        run: |
+          node -e '
+            const { execFileSync } = require("child_process");
+            const tag = "src-" + process.env.RENDER_ID;
+            let meta = {};
+            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+            if (Array.isArray(meta.runners)) {
+              meta.runners = meta.runners.map(r => ({ ...r, percent: 100, status: "done", detail: "সম্পন্ন ✓" }));
+            }
+            meta.progress = {
+              percent: 94,
+              stage: "সব ভাগ জোড়া লাগানো হচ্ছে...",
+              detail: `${process.env.CHUNK_COUNT}টি ভিডিও চাংক একত্রিত হচ্ছে (FFmpeg)`,
+              status: "processing",
+              updatedAt: Date.now()
+            };
+            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+          '
+
+          ls -lh /tmp/chunks/chunk_*.mp4
+          rm -f /tmp/concat_list.txt
+          for f in $(ls /tmp/chunks/chunk_*.mp4 | sort); do
+            echo "file '$f'" >> /tmp/concat_list.txt
+          done
+          cat /tmp/concat_list.txt
+
+          # Lossless video copy + clean continuous AAC audio re-encode for zero audio click/pop at seams
+          ffmpeg -y -f concat -safe 0 -i /tmp/concat_list.txt \
+            -c:v copy -c:a aac -b:a 192k -movflags +faststart \
+            /tmp/output.mp4
+
+          ls -lh /tmp/output.mp4
+
+          node -e '
+            const { execFileSync } = require("child_process");
+            const tag = "src-" + process.env.RENDER_ID;
+            let meta = {};
+            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+            meta.progress = {
+              percent: 98,
+              stage: "MP4 আপলোড হচ্ছে...",
+              detail: "ডাউনলোড লিংক তৈরি হচ্ছে",
+              status: "processing",
+              updatedAt: Date.now()
+            };
+            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+          '
+
+      - name: Upload Final MP4 as Release Asset
         uses: softprops/action-gh-release@v2
         with:
           tag_name: render-${{ github.event.inputs.render_id }}
@@ -337,7 +591,7 @@ jobs:
           subject = f"🎬 ভিডিও প্রস্তুত: {project_name} — তথ্য দিগন্ত Studio"
           plain_body = (
               f"প্রিয় {user_name},\n\n"
-              f"আপনার '{project_name}' ভিডিওর ক্লাউড রেন্ডার সম্পন্ন হয়েছে!\n"
+              f"আপনার '{project_name}' ভিডিওর ৮x প্যারালাল ক্লাউড রেন্ডার সম্পন্ন হয়েছে!\n"
               f"• ফাইল সাইজ: {size_mb:.1f} MB\n"
               f"• কোয়ালিটি: {quality_label}\n\n"
               f"সরাসরি ডাউনলোড লিংক:\n{dl_url}\n\n"
@@ -355,7 +609,7 @@ jobs:
                   <table width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:20px;overflow:hidden;box-shadow:0 10px 28px rgba(37,99,235,0.12);border:1px solid #e2e8f0;">
                     <tr>
                       <td style="background:linear-gradient(135deg,#1d4ed8,#2563eb,#0ea5e9);padding:24px 22px;color:#ffffff;">
-                        <div style="font-size:13px;font-weight:700;opacity:0.9;letter-spacing:0.3px;">তথ্য দিগন্ত Studio • Cloud Render</div>
+                        <div style="font-size:13px;font-weight:700;opacity:0.9;letter-spacing:0.3px;">তথ্য দিগন্ত Studio • 8x Parallel Cloud Render</div>
                         <div style="font-size:21px;font-weight:800;margin-top:6px;">🎬 আপনার ভিডিও তৈরি সম্পন্ন!</div>
                       </td>
                     </tr>
@@ -363,7 +617,7 @@ jobs:
                       <td style="padding:22px;color:#0f172a;">
                         <p style="margin:0 0 12px;font-size:15px;">প্রিয় <strong>{safe_user}</strong>,</p>
                         <p style="margin:0 0 18px;font-size:14.5px;line-height:1.6;color:#334155;">
-                          আপনার ডকুমেন্টারি ভিডিওটি সফলভাবে রেন্ডার হয়ে ডাউনলোডের জন্য প্রস্তুত রয়েছে।
+                          আপনার ডকুমেন্টারি ভিডিওটি ৮টি প্যারালাল ইঞ্জিনে সফলভাবে রেন্ডার হয়ে ডাউনলোডের জন্য প্রস্তুত রয়েছে।
                         </p>
                         <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8faff;border:1px solid #dbeafe;border-radius:14px;padding:14px 16px;margin-bottom:20px;">
                           <tr>
@@ -415,8 +669,14 @@ jobs:
           print(f"Completion email sent successfully to {to_email}!")
           PYEOF
 
-      - name: Mark Render Failed on Failure or Cancel
-        if: failure() || cancelled()
+  on-failure:
+    needs: [prepare, render-chunks, merge]
+    if: always() && (needs.prepare.result == 'failure' || needs.render-chunks.result == 'failure' || needs.merge.result == 'failure' || needs.prepare.result == 'cancelled' || needs.render-chunks.result == 'cancelled' || needs.merge.result == 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark Render Failed & Cleanup Temp Branch
         run: |
           node -e '
             const { execFileSync } = require("child_process");
@@ -429,9 +689,9 @@ jobs:
             const prev = meta.progress || {};
             if (prev.status !== "failed") {
               meta.progress = {
-                percent: prev.percent || 18,
+                percent: prev.percent || 14,
                 stage: "রেন্ডার ব্যর্থ হয়েছে",
-                detail: "GitHub Actions রেন্ডার সম্পন্ন করতে পারেনি (লগ দেখুন)",
+                detail: "৮x প্যারালাল রেন্ডার সম্পন্ন করা যায়নি (Actions লগ দেখুন)",
                 status: "failed",
                 updatedAt: Date.now()
               };
@@ -440,10 +700,6 @@ jobs:
               } catch (e) {}
             }
           ' || true
-
-      - name: Cleanup Temp Branch on Failure
-        if: failure() || cancelled()
-        run: |
           if [ -n "$UPLOAD_BRANCH" ]; then
-            git push origin --delete "$UPLOAD_BRANCH" || true
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${UPLOAD_BRANCH}" >/dev/null 2>&1 || true
           fi
