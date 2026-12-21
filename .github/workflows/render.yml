@@ -63,9 +63,9 @@ jobs:
             const { execFileSync } = require("child_process");
             const tag = "src-" + process.env.RENDER_ID;
             let meta = {};
-            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "-R", process.env.GITHUB_REPOSITORY, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
             meta.progress = { percent: 6, stage: "প্রজেক্ট প্রস্তুত হচ্ছে...", detail: "ZIP নামানো ও ৮টি রানারে ভাগ করা হচ্ছে", status: "processing", updatedAt: Date.now() };
-            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+            try { execFileSync("gh", ["release", "edit", tag, "-R", process.env.GITHUB_REPOSITORY, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
           '
 
           mkdir -p project_workspace
@@ -114,100 +114,156 @@ jobs:
           echo "entry_file=$ENTRY_FILE" >> "$GITHUB_OUTPUT"
           export COMP_ID ENTRY_FILE
 
-          # FAST PATH (0.1s): Read totalFrames directly from scene.json / Root.tsx — skips slow npm install & Chromium in prepare!
+          # ULTRA-FAST PATH (0.1s): Scan all JSON/TS/TSX files + subtitles + ffprobe audio — zero npm install in prepare!
           node -e '
             const fs = require("fs");
             const path = require("path");
             const { execFileSync } = require("child_process");
 
             const tag = "src-" + process.env.RENDER_ID;
-            const updateMeta = (pct, stage, detail, runners) => {
+            const repo = process.env.GITHUB_REPOSITORY;
+            const updateMeta = (pct, stage, detail, status = "processing", runners = null) => {
               let meta = {};
-              try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+              try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "-R", repo, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
               if (runners) meta.runners = runners;
-              meta.progress = { percent: pct, stage, detail, status: "processing", updatedAt: Date.now() };
-              try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+              meta.progress = { percent: pct, stage, detail, status, updatedAt: Date.now() };
+              try { execFileSync("gh", ["release", "edit", tag, "-R", repo, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+            };
+
+            const walkFiles = (dir, exts, out = []) => {
+              if (!fs.existsSync(dir)) return out;
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (ent.name === "node_modules" || ent.name.startsWith(".")) continue;
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walkFiles(full, exts, out);
+                else if (exts.some(e => ent.name.toLowerCase().endsWith(e))) out.push(full);
+              }
+              return out;
             };
 
             let compId = process.env.COMP_ID || "Main";
             let totalFrames = 0;
+            let detectedFps = 30;
+            let sourceNote = "";
 
-            // 1. Check scene.json / data.json / timeline.json first (instant)
-            const jsonCandidates = [
-              "src/scene.json", "scene.json", "public/scene.json",
-              "src/data/scene.json", "src/timeline.json", "src/data.json"
-            ];
-            for (const p of jsonCandidates) {
-              if (!fs.existsSync(p)) continue;
+            // 1. Scan all JSON files in project (scene.json, manifest.json, timeline.json, beats.json, etc.)
+            const jsonFiles = walkFiles(".", [".json"]).filter(f => !f.endsWith("package.json") && !f.endsWith("package-lock.json") && !f.endsWith("tsconfig.json"));
+            for (const p of jsonFiles) {
               try {
                 const sc = JSON.parse(fs.readFileSync(p, "utf8"));
-                const fps = Number(sc.fps || 30);
-                const cand = Number(sc.totalFrames || sc.durationInFrames || 0)
+                if (!sc || typeof sc !== "object") continue;
+                const fps = Number(sc.fps || sc.FPS || 30);
+                if (fps > 0 && fps <= 120) detectedFps = fps;
+                const direct = Number(sc.totalFrames || sc.durationInFrames || sc.total_frames || 0)
                   || (sc.durationSec ? Math.ceil(Number(sc.durationSec) * fps) : 0)
-                  || (sc.totalDurationSec ? Math.ceil(Number(sc.totalDurationSec) * fps) : 0);
-                if (cand >= 30) { totalFrames = Math.round(cand); break; }
-                const arr = sc.beats || sc.scenes || sc.slides || sc.segments;
+                  || (sc.totalDurationSec ? Math.ceil(Number(sc.totalDurationSec) * fps) : 0)
+                  || (sc.duration ? Math.ceil(Number(sc.duration) * fps) : 0);
+                if (direct >= 30) { totalFrames = Math.round(direct); sourceNote = p; break; }
+
+                const arr = Array.isArray(sc) ? sc : (sc.beats || sc.scenes || sc.slides || sc.segments || sc.items);
                 if (Array.isArray(arr) && arr.length) {
                   let maxF = 0;
+                  let sumDur = 0;
                   for (const item of arr) {
-                    const ef = Number(item.endFrame || item.toFrame || 0)
+                    if (!item || typeof item !== "object") continue;
+                    const ef = Number(item.endFrame || item.toFrame || item.end_frame || 0)
                       || (item.startFrame != null && item.durationInFrames ? Number(item.startFrame) + Number(item.durationInFrames) : 0)
+                      || (item.from != null && item.durationInFrames ? Number(item.from) + Number(item.durationInFrames) : 0)
                       || (item.endSec ? Math.ceil(Number(item.endSec) * fps) : 0)
                       || (item.end ? Math.ceil(Number(item.end) * fps) : 0);
                     if (ef > maxF) maxF = ef;
+                    if (item.durationInFrames) sumDur += Number(item.durationInFrames);
+                    else if (item.durationSec) sumDur += Math.ceil(Number(item.durationSec) * fps);
                   }
-                  if (maxF >= 30) { totalFrames = Math.round(maxF); break; }
+                  const best = Math.max(maxF, sumDur);
+                  if (best >= 30) { totalFrames = Math.round(best); sourceNote = p; break; }
                 }
               } catch (e) {}
             }
 
-            // 2. Check Root.tsx / Root.ts / index.tsx for static Composition id & durationInFrames (instant)
+            // 2. Scan all TS/TSX/JS files in src/ for Composition id & numeric frame constants
+            const codeFiles = walkFiles("src", [".ts", ".tsx", ".js", ".jsx"]);
+            for (const p of codeFiles) {
+              try {
+                const src = fs.readFileSync(p, "utf8");
+                const mId = src.match(/<Composition[^>]*\bid\s*=\s*["\x27]([A-Za-z0-9_-]+)["\x27]/);
+                if (mId && !process.env.COMP_ID) compId = mId[1];
+                if (!totalFrames) {
+                  const patterns = [
+                    /durationInFrames\s*=\s*\{\s*(\d{2,7})\s*\}/,
+                    /(?:TOTAL_FRAMES|DURATION_IN_FRAMES|totalFrames|durationInFrames)\s*(?::\s*\w+)?\s*[=:]\s*(\d{2,7})/,
+                    /endFrame\s*:\s*(\d{2,7})/g
+                  ];
+                  const m1 = src.match(patterns[0]) || src.match(patterns[1]);
+                  if (m1 && parseInt(m1[1], 10) >= 30) {
+                    totalFrames = parseInt(m1[1], 10);
+                    sourceNote = p;
+                  } else {
+                    let maxEnd = 0;
+                    for (const m of src.matchAll(patterns[2])) {
+                      const v = parseInt(m[1], 10);
+                      if (v > maxEnd) maxEnd = v;
+                    }
+                    if (maxEnd >= 30) { totalFrames = maxEnd; sourceNote = p; }
+                  }
+                }
+              } catch (e) {}
+            }
+
+            // 3. Fallback: measure main voiceover audio duration via ffprobe (0.05s!)
             if (!totalFrames) {
-              const codeCandidates = ["src/Root.tsx", "src/Root.ts", "src/Video.tsx", "src/index.tsx", "src/index.ts"];
-              for (const p of codeCandidates) {
-                if (!fs.existsSync(p)) continue;
+              const audioFiles = walkFiles("public", [".wav", ".mp3", ".m4a"])
+                .sort((a, b) => {
+                  const score = f => /vo|voice|narration|main|audio/i.test(path.basename(f)) ? 0 : 1;
+                  return score(a) - score(b);
+                });
+              for (const af of audioFiles) {
                 try {
-                  const src = fs.readFileSync(p, "utf8");
-                  const mId = src.match(/<Composition[^>]*\bid\s*=\s*["\x27]([A-Za-z0-9_-]+)["\x27]/);
-                  if (mId && !process.env.COMP_ID) compId = mId[1];
-                  const mDur = src.match(/durationInFrames\s*=\s*\{\s*(\d+)\s*\}/);
-                  if (mDur) {
-                    const v = parseInt(mDur[1], 10);
-                    if (v >= 30) { totalFrames = v; break; }
+                  const durStr = execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", af], { encoding: "utf8" }).trim();
+                  const durSec = parseFloat(durStr);
+                  if (durSec >= 2) {
+                    totalFrames = Math.ceil(durSec * detectedFps);
+                    sourceNote = "ffprobe:" + af;
+                    break;
                   }
                 } catch (e) {}
               }
             }
 
-            // 3. Slow fallback ONLY if static inspection could not find totalFrames
+            // 4. Last-resort fallback: npm install + remotion compositions (with 180s timeout)
             if (!totalFrames) {
               updateMeta(9, "প্রজেক্ট বিশ্লেষণ হচ্ছে...", "ডিপেন্ডেন্সি ইনস্টল ও ফ্রেম গণনা চলছে");
-              execFileSync("npm", ["install", "--legacy-peer-deps", "--no-audit", "--no-fund"], { stdio: "inherit" });
-              let compOut = "";
               try {
-                compOut = execFileSync("timeout", ["180", "npx", "remotion", "compositions", process.env.ENTRY_FILE, "--quiet"], { encoding: "utf8" });
-              } catch (e) {
-                compOut = ((e.stdout || "") + "\n" + (e.stderr || "")).toString();
-              }
-              console.log(compOut);
-              for (const line of compOut.split(/\r?\n/)) {
-                const m = line.trim().match(/^([A-Za-z0-9_-]+)\s+\d+(?:\.\d+)?\s+\d+x\d+\s+(\d+)/);
-                if (m) {
-                  if (m[1] === compId || totalFrames === 0) {
-                    compId = m[1];
-                    totalFrames = parseInt(m[2], 10);
-                    if (m[1] === process.env.COMP_ID) break;
+                execFileSync("npm", ["install", "--legacy-peer-deps", "--no-audit", "--no-fund"], { stdio: "inherit", timeout: 240000 });
+                const compOut = execFileSync("timeout", ["180", "npx", "remotion", "compositions", process.env.ENTRY_FILE, "--quiet"], { encoding: "utf8" });
+                console.log(compOut);
+                for (const line of compOut.split(/\r?\n/)) {
+                  const m = line.trim().match(/^([A-Za-z0-9_-]+)\s+\d+(?:\.\d+)?\s+\d+x\d+\s+(\d+)/);
+                  if (m) {
+                    if (m[1] === compId || totalFrames === 0) {
+                      compId = m[1];
+                      totalFrames = parseInt(m[2], 10);
+                      sourceNote = "remotion-cli";
+                      if (m[1] === process.env.COMP_ID) break;
+                    }
                   }
                 }
+              } catch (e) {
+                const errMsg = ((e.stderr || e.message || "Remotion inspect failed").toString()).slice(-240);
+                updateMeta(9, "প্রজেক্ট বিশ্লেষণ ব্যর্থ", errMsg, "failed");
+                console.error(errMsg);
+                process.exit(1);
               }
             }
 
             if (!totalFrames || totalFrames < 30) {
-              console.error("Could not determine totalFrames from project files or Remotion CLI.");
+              const msg = "প্রজেক্টে মোট ফ্রেম সংখ্যা পাওয়া যায়নি (scene.json / Root.tsx / vo.wav চেক করুন)";
+              updateMeta(9, "প্রজেক্ট বিশ্লেষণ ব্যর্থ", msg, "failed");
+              console.error(msg);
               process.exit(1);
             }
 
-            console.log(`Fast-Inspect OK: compId=${compId}, totalFrames=${totalFrames}`);
+            console.log(`Fast-Inspect OK (${sourceNote}): compId=${compId}, totalFrames=${totalFrames}`);
             const desired = Number(process.env.NUM_RUNNERS || 8);
             const numChunks = totalFrames < 240 ? 1 : Math.min(desired, Math.max(2, Math.floor(totalFrames / 90)));
             const base = Math.floor(totalFrames / numChunks);
@@ -232,7 +288,7 @@ jobs:
               detail: "অপেক্ষমাণ",
               updatedAt: Date.now()
             }));
-            updateMeta(12, `${numChunks}টি প্যারালাল রানার চালু হচ্ছে...`, `মোট ${totalFrames} ফ্রেম (${numChunks} ভাগে রেন্ডার)`, runners);
+            updateMeta(12, `${numChunks}টি প্যারালাল রানার চালু হচ্ছে...`, `মোট ${totalFrames} ফ্রেম (${numChunks} ভাগে রেন্ডার)`, "processing", runners);
 
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `comp_id=${compId}\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `total_frames=${totalFrames}\n`);
@@ -320,7 +376,7 @@ jobs:
             const updateRunner = (pct, status, detail, retries = 1) => {
               for (let attempt = 0; attempt < retries; attempt++) {
                 try {
-                  const raw = execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim();
+                  const raw = execFileSync("gh", ["release", "view", tag, "-R", process.env.GITHUB_REPOSITORY, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim();
                   const meta = raw.startsWith("{") ? JSON.parse(raw) : {};
                   if (!Array.isArray(meta.runners) || meta.runners.length !== chunkCount) {
                     meta.runners = Array.from({ length: chunkCount }, (_, i) => ({
@@ -359,7 +415,7 @@ jobs:
                       updatedAt: Date.now()
                     };
                   }
-                  execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" });
+                  execFileSync("gh", ["release", "edit", tag, "-R", process.env.GITHUB_REPOSITORY, "--notes", JSON.stringify(meta)], { stdio: "ignore" });
                   return;
                 } catch (e) {
                   const waitMs = 300 + Math.floor(Math.random() * 600);
@@ -483,7 +539,7 @@ jobs:
             const { execFileSync } = require("child_process");
             const tag = "src-" + process.env.RENDER_ID;
             let meta = {};
-            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "-R", process.env.GITHUB_REPOSITORY, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
             if (Array.isArray(meta.runners)) {
               meta.runners = meta.runners.map(r => ({ ...r, percent: 100, status: "done", detail: "সম্পন্ন ✓" }));
             }
@@ -494,7 +550,7 @@ jobs:
               status: "processing",
               updatedAt: Date.now()
             };
-            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+            try { execFileSync("gh", ["release", "edit", tag, "-R", process.env.GITHUB_REPOSITORY, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
           '
 
           ls -lh /tmp/chunks/chunk_*.mp4
@@ -515,7 +571,7 @@ jobs:
             const { execFileSync } = require("child_process");
             const tag = "src-" + process.env.RENDER_ID;
             let meta = {};
-            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+            try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "-R", process.env.GITHUB_REPOSITORY, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
             meta.progress = {
               percent: 98,
               stage: "MP4 আপলোড হচ্ছে...",
@@ -523,7 +579,7 @@ jobs:
               status: "processing",
               updatedAt: Date.now()
             };
-            try { execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+            try { execFileSync("gh", ["release", "edit", tag, "-R", process.env.GITHUB_REPOSITORY, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
           '
 
       - name: Upload Final MP4 as Release Asset
@@ -563,7 +619,7 @@ jobs:
           meta = {}
           try:
               raw = subprocess.check_output(
-                  ["gh", "release", "view", f"src-{render_id}", "--json", "body", "-q", ".body"],
+                  ["gh", "release", "view", f"src-{render_id}", "-R", os.environ.get("GITHUB_REPOSITORY", ""), "--json", "body", "-q", ".body"],
                   text=True
               ).strip()
               if raw.startswith("{"):
@@ -583,7 +639,7 @@ jobs:
           size_mb = 0.0
           try:
               rel_raw = subprocess.check_output(
-                  ["gh", "release", "view", f"render-{render_id}", "--json", "assets"],
+                  ["gh", "release", "view", f"render-{render_id}", "-R", os.environ.get("GITHUB_REPOSITORY", ""), "--json", "assets"],
                   text=True
               ).strip()
               rel_obj = json.loads(rel_raw)
@@ -702,7 +758,7 @@ jobs:
             const tag = "src-" + process.env.RENDER_ID;
             let meta = {};
             try {
-              const raw = execFileSync("gh", ["release", "view", tag, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim();
+              const raw = execFileSync("gh", ["release", "view", tag, "-R", process.env.GITHUB_REPOSITORY, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim();
               if (raw.startsWith("{")) meta = JSON.parse(raw);
             } catch (e) {}
             const prev = meta.progress || {};
@@ -715,7 +771,7 @@ jobs:
                 updatedAt: Date.now()
               };
               try {
-                execFileSync("gh", ["release", "edit", tag, "--notes", JSON.stringify(meta)], { stdio: "ignore" });
+                execFileSync("gh", ["release", "edit", tag, "-R", process.env.GITHUB_REPOSITORY, "--notes", JSON.stringify(meta)], { stdio: "ignore" });
               } catch (e) {}
             }
           ' || true
