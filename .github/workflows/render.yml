@@ -572,6 +572,36 @@ jobs:
 
           ls -lh /tmp/output.mp4
 
+          # Auto-Shrink Guard: GitHub Release Assets have a hard 2 GB (2147483648 bytes) limit.
+          # If output.mp4 exceeds 1.86 GiB (2,000,000,000 bytes), automatically optimize bitrate to fit safely under 1.80 GB.
+          FILE_BYTES=$(stat -c%s /tmp/output.mp4 2>/dev/null || echo 0)
+          echo "Merged MP4 size: ${FILE_BYTES} bytes"
+          if [ "$FILE_BYTES" -ge 2000000000 ]; then
+            echo "File exceeds 2GB GitHub Release safety threshold — running Auto-Shrink Guard..."
+            node -e '
+              const { execFileSync } = require("child_process");
+              const tag = "src-" + process.env.RENDER_ID;
+              let meta = {};
+              try { meta = JSON.parse(execFileSync("gh", ["release", "view", tag, "-R", process.env.GITHUB_REPOSITORY, "--json", "body", "-q", ".body"], { encoding: "utf8" }).trim()); } catch (e) {}
+              meta.progress = {
+                percent: 97,
+                stage: "ভিডিও অপ্টিমাইজ হচ্ছে (< 2 GB)...",
+                detail: "বড় ফাইল অটো-কম্প্রেস করে আপলোডের জন্য প্রস্তুত করা হচ্ছে",
+                status: "processing",
+                updatedAt: Date.now()
+              };
+              try { execFileSync("gh", ["release", "edit", tag, "-R", process.env.GITHUB_REPOSITORY, "--notes", JSON.stringify(meta)], { stdio: "ignore" }); } catch (e) {}
+            '
+            DUR_SEC=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 /tmp/output.mp4 2>/dev/null | awk '{printf "%d", ($1 > 1 ? $1 : 60)}')
+            TARGET_KBPS=$(python3 -c "dur=max(10, int('${DUR_SEC:-600}')); bps=int((1780 * 8192) / dur) - 160; print(max(1200, min(14000, bps)))")
+            MAX_KBPS=$((TARGET_KBPS + 800))
+            BUF_KBPS=$((TARGET_KBPS * 2))
+            echo "Auto-Shrink: duration=${DUR_SEC}s, target=${TARGET_KBPS}k, maxrate=${MAX_KBPS}k"
+            ffmpeg -y -i /tmp/output.mp4               -c:v libx264 -preset veryfast -b:v "${TARGET_KBPS}k" -maxrate "${MAX_KBPS}k" -bufsize "${BUF_KBPS}k" -pix_fmt yuv420p               -c:a aac -b:a 160k -movflags +faststart               /tmp/output_shrunk.mp4
+            mv -f /tmp/output_shrunk.mp4 /tmp/output.mp4
+            ls -lh /tmp/output.mp4
+          fi
+
           node -e '
             const { execFileSync } = require("child_process");
             const tag = "src-" + process.env.RENDER_ID;
